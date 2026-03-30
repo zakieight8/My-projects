@@ -1,1 +1,863 @@
+#include <stdio.h>
+#include <conio.h>
+#include <string.h>
 
+#define MAX_USERS 5
+#define MAX_MOVIES 10
+#define MAX_RENTED 5
+#define MAX_HISTORY 100
+#define MAX_MOVIE_REQUESTS 20
+
+#define TRAN_RENT 0    /* Transaction type for renting */
+#define TRAN_RETURN 1  /* Transaction type for returning */
+
+/* File paths */
+#define USER_DATA_FILE "C:\\TURBOC3\\BIN\\FILES\\users.txt"
+#define MOVIE_DATA_FILE "C:\\TURBOC3\\BIN\\FILES\\movies.txt"
+#define TRANSACTION_LOG_FILE "C:\\TURBOC3\\BIN\\FILES\\activity.log"
+#define MOVIE_REQUEST_FILE "C:\\TURBOC3\\BIN\\FILES\\requests.txt"
+
+/* Admin credentials (hardcoded for this example) */
+#define ADMIN_USERNAME "admin"
+#define ADMIN_PASSWORD "admin123"
+
+/* Movie Request Statuses */
+#define REQ_PENDING 0
+#define REQ_APPROVED 1
+#define REQ_DISAPPROVED 2
+
+/* Structure to hold transaction details */
+struct Transaction {
+    int movieId;
+    int rentalDay, rentalMonth;
+    int returnDay, returnMonth;
+    int type;
+};
+
+/* Structure to hold movie details */
+struct Movie {
+    int id;
+    char title[50];
+    char genre[20];
+    float price;
+    int isAvailable;
+};
+
+/* Structure to hold user details */
+struct User {
+    char username[30];
+    char password[30]; /* Password field */
+    int rentedMovies[MAX_RENTED];
+    int rentalDays[MAX_RENTED];
+    int rentalMonths[MAX_RENTED];
+    int rentedCount;
+    struct Transaction history[MAX_HISTORY];
+    int historyCount;
+};
+
+struct MovieRequest {
+    char title[50];
+    char genre[20];
+    char requestedByUsername[30];
+    int status; /* REQ_PENDING, REQ_APPROVED, REQ_DISAPPROVED */
+};
+
+
+/* Global variables */
+struct Movie movieLibrary[MAX_MOVIES] = {
+    {1, "The Matrix", "Sci-Fi", 100.0f, 1},
+    {2, "Inception", "Action", 100.0f, 1},
+    {3, "Titanic", "Romance", 100.0f, 1},
+    {4, "Joker", "Drama", 100.0f, 1},
+    {5, "Avengers", "Superhero", 100.0f, 1}
+};
+int movieCount = 5;
+
+struct User users[MAX_USERS];
+int userCount = 0;
+
+struct MovieRequest movieRequests[MAX_MOVIE_REQUESTS];
+int movieRequestCount = 0;
+
+
+/* Function Prototypes */
+void saveDataToFile();
+void loadDataFromFile();
+
+void userMenu();
+void adminMenu();
+
+void registerUser();
+
+void rentMoviesLoggedIn(int userIndex);
+void returnMoviesLoggedIn(int userIndex);
+void viewTransactionHistoryLoggedIn(int userIndex);
+
+void userRequestMovie(const char* loggedInUsername);
+
+void adminAddMovieDirectly();
+void adminViewPendingRequests();
+void adminProcessMovieRequest(int approveAction);
+void adminViewAllUsers();
+void adminViewMovieLibrary();
+
+
+void logTransactionToFile(const char* user, int movieId, int type, int rDay, int rMon, int retDay, int retMon);
+void removeNewline(char *str);
+void clearInputBuffer();
+int validDay(int day, int month);
+int validMonth(int month);
+int readPrefixedInt(FILE *fp, const char *prefix, int *value);
+int readPrefixedString(FILE *fp, const char *prefix, char *value, int valueSize);
+int authenticateUser(const char* promptUsername, const char* promptPasswordMsg, int* userIndexOut);
+
+
+/* --- Helper Functions --- */
+void removeNewline(char *str) {
+    size_t len = strlen(str); /* Use size_t for strlen return type */
+    if (len > 0 && str[len - 1] == '\n') {
+	str[len - 1] = '\0';
+    }
+}
+
+void clearInputBuffer() {
+    int c;
+    while ((c = getchar()) != '\n' && c != EOF);
+}
+
+int validDay(int day, int month) {
+    int maxDay;
+    switch (month) {
+    case 2: maxDay = 28; break;
+    case 4: case 6: case 9: case 11: maxDay = 30; break;
+    default: maxDay = 31;
+    }
+    return day >= 1 && day <= maxDay;
+}
+
+int validMonth(int month) {
+    return month >= 1 && month <= 12;
+}
+
+/* --- Logging --- */
+void logTransactionToFile(const char* user, int movieId, int type, int rDay, int rMon, int retDay, int retMon) {
+    FILE *logFile;
+    char movieTitle[50];
+    int k;
+
+    strcpy(movieTitle, "Unknown Movie");
+    for (k = 0; k < movieCount; k++) {
+        if (movieLibrary[k].id == movieId) {
+            strcpy(movieTitle, movieLibrary[k].title);
+            break;
+        }
+    }
+
+    logFile = fopen(TRANSACTION_LOG_FILE, "a");
+    if (logFile == NULL) {
+        printf("Error: Could not open/append to %s\n", TRANSACTION_LOG_FILE);
+        return;
+    }
+
+    fprintf(logFile, "----------------------------------------\n");
+    if (type == TRAN_RENT) {
+        fprintf(logFile, "Type: RENT\nUser: %s\nMovie: %s (ID: %d)\nRental Date: %02d-%02d\n",
+                user, movieTitle, movieId, rMon, rDay);
+    } else if (type == TRAN_RETURN) {
+        fprintf(logFile, "Type: RETURN\nUser: %s\nMovie: %s (ID: %d)\nOriginal Rental Date: %02d-%02d\nReturn Date: %02d-%02d\n",
+                user, movieTitle, movieId, rMon, rDay, retMon, retDay);
+    }
+    fprintf(logFile, "----------------------------------------\n\n");
+    fclose(logFile);
+}
+
+/* --- User Authentication and Registration --- */
+void registerUser() {
+    int i;
+    char name[30];
+    char pass[30];
+    int len;
+
+    clrscr();
+    if (userCount >= MAX_USERS) {
+        printf("User limit reached.\n"); getch(); return;
+    }
+
+    printf("Enter username: ");
+    fgets(name, sizeof(name), stdin);
+    removeNewline(name);
+    len = strlen(name);
+    if (len == 0) { printf("Username cannot be empty.\n"); getch(); return; }
+
+    for (i = 0; i < userCount; i++) {
+        if (strcmp(users[i].username, name) == 0) {
+            printf("Username '%s' already exists.\n", name); getch(); return;
+        }
+    }
+
+    printf("Enter password for %s: ", name);
+    fgets(pass, sizeof(pass), stdin);
+    removeNewline(pass);
+    if (strlen(pass) == 0) { printf("Password cannot be empty.\n"); getch(); return; }
+
+    strcpy(users[userCount].username, name);
+    strcpy(users[userCount].password, pass);
+    users[userCount].rentedCount = 0;
+    users[userCount].historyCount = 0;
+    userCount++;
+
+    printf("User '%s' registered successfully!\n", name);
+    getch();
+}
+
+int authenticateUser(const char* promptUsername, const char* promptPasswordMsg, int* userIndexOut) {
+    char nameInput[30];
+    char passInput[30];
+    int i;
+    int foundUserIndex = -1;
+
+    printf("%s", promptUsername);
+    fgets(nameInput, sizeof(nameInput), stdin);
+    removeNewline(nameInput);
+
+    for (i = 0; i < userCount; i++) {
+        if (strcmp(users[i].username, nameInput) == 0) {
+            foundUserIndex = i;
+            break;
+        }
+    }
+
+    if (foundUserIndex == -1) {
+        printf("User '%s' not found.\n", nameInput);
+        getch();
+        return 0;
+    }
+
+    printf("%s", promptPasswordMsg);
+    fgets(passInput, sizeof(passInput), stdin);
+    removeNewline(passInput);
+
+    if (strcmp(users[foundUserIndex].password, passInput) == 0) {
+        *userIndexOut = foundUserIndex;
+        return 1;
+    } else {
+        printf("Incorrect password.\n");
+        getch();
+        return 0;
+    }
+}
+
+/* --- User Menu Functions (Logged In) --- */
+void rentMoviesLoggedIn(int userIndex) {
+    int i, j;
+    int movieId, day, month;
+    int availableMovieCount;
+    int movieIdx;
+    struct Transaction *t;
+
+    if (users[userIndex].rentedCount >= MAX_RENTED) {
+        printf("Rental limit reached (%d movies).\n", MAX_RENTED); getch(); return;
+    }
+
+    printf("\nAvailable Movies:\n");
+    printf("\n%-4s %-30s %-15s %-8s %-10s\n", "ID", "Title", "Genre", "Price", "Status");
+    printf("--------------------------------------------------------------------------\n");
+    availableMovieCount = 0;
+    for (j = 0; j < movieCount; j++) {
+        if (movieLibrary[j].isAvailable) {
+            printf("%-4d %-30s %-15s PHP %-7.2f %-10s\n",
+                   movieLibrary[j].id, movieLibrary[j].title, movieLibrary[j].genre,
+                   movieLibrary[j].price, "Available");
+            availableMovieCount++;
+        }
+    }
+    if (availableMovieCount == 0) { printf("No movies available for rent.\n"); getch(); return; }
+    printf("--------------------------------------------------------------------------\n");
+
+    printf("\nEnter Movie ID to rent (0 to cancel): ");
+    if (scanf("%d", &movieId) != 1) { clearInputBuffer(); printf("Invalid Movie ID.\n"); getch(); return; }
+    clearInputBuffer();
+    if (movieId == 0) return;
+
+    movieIdx = -1;
+    for(i=0; i < movieCount; ++i) { if(movieLibrary[i].id == movieId) { movieIdx = i; break; } }
+
+    if (movieIdx == -1 || !movieLibrary[movieIdx].isAvailable) {
+        printf("Invalid Movie ID or not available.\n"); getch(); return;
+    }
+
+    do { printf("Enter rental month (1-12): "); if (scanf("%d", &month) != 1) { month = 0; } clearInputBuffer(); } while (!validMonth(month));
+    do { printf("Enter rental day: "); if (scanf("%d", &day) != 1) { day = 0; } clearInputBuffer(); } while (!validDay(day, month));
+
+    movieLibrary[movieIdx].isAvailable = 0;
+    users[userIndex].rentedMovies[users[userIndex].rentedCount] = movieId;
+    users[userIndex].rentalDays[users[userIndex].rentedCount] = day;
+    users[userIndex].rentalMonths[users[userIndex].rentedCount] = month;
+    users[userIndex].rentedCount++;
+
+    if (users[userIndex].historyCount < MAX_HISTORY) {
+        t = &users[userIndex].history[users[userIndex].historyCount++];
+        t->movieId = movieId; t->rentalDay = day; t->rentalMonth = month;
+        t->returnDay = 0; t->returnMonth = 0; t->type = TRAN_RENT;
+    } else { printf("Transaction history full.\n"); }
+
+    logTransactionToFile(users[userIndex].username, movieId, TRAN_RENT, day, month, 0, 0);
+    printf("Movie '%s' rented successfully!\n", movieLibrary[movieIdx].title); getch();
+}
+
+void returnMoviesLoggedIn(int userIndex) {
+    int i, j, k;
+    int day, month, choice;
+    int rentedMovieId;
+    char movieTitle[50];
+    int indexToReturn, movieIdToReturn, rentalDayHist, rentalMonthHist;
+    int daysRented;
+    int movieIdx;
+    struct Transaction *t;
+    char returnedMovieTitle[50];
+
+    if (users[userIndex].rentedCount == 0) { printf("You have no movies rented.\n"); getch(); return; }
+
+    printf("\nRented Movies for %s:\n", users[userIndex].username);
+    printf("-----------------------------------------\n");
+    for (j = 0; j < users[userIndex].rentedCount; j++) {
+        rentedMovieId = users[userIndex].rentedMovies[j];
+        strcpy(movieTitle, "Unknown Movie");
+        for(k=0; k < movieCount; ++k) { if(movieLibrary[k].id == rentedMovieId) { strcpy(movieTitle, movieLibrary[k].title); break; } }
+        printf("%d. %s (Rented on %02d-%02d)\n", j + 1, movieTitle, users[userIndex].rentalMonths[j], users[userIndex].rentalDays[j]);
+    }
+    printf("-----------------------------------------\n");
+
+    printf("Enter number of movie to return (0 to cancel): ");
+    if (scanf("%d", &choice) != 1) { clearInputBuffer(); printf("Invalid input.\n"); getch(); return; }
+    clearInputBuffer();
+    if (choice == 0) return;
+    if (choice < 1 || choice > users[userIndex].rentedCount) { printf("Invalid choice.\n"); getch(); return; }
+
+    do { printf("Enter return month (1-12): "); if (scanf("%d", &month) != 1) { month = 0; } clearInputBuffer(); } while (!validMonth(month));
+    do { printf("Enter return day: "); if (scanf("%d", &day) != 1) { day = 0; } clearInputBuffer(); } while (!validDay(day, month));
+
+    indexToReturn = choice - 1;
+    movieIdToReturn = users[userIndex].rentedMovies[indexToReturn];
+    rentalDayHist = users[userIndex].rentalDays[indexToReturn];
+    rentalMonthHist = users[userIndex].rentalMonths[indexToReturn];
+
+    daysRented = (month - rentalMonthHist) * 30 + (day - rentalDayHist);
+    if (daysRented < 0) { printf("Return date cannot be before rental date.\n"); getch(); return; }
+    if (daysRented > 3) { printf("Late! Penalty: PHP %.2f.\n", (float)(daysRented - 3) * 10.0f); }
+
+    movieIdx = -1;
+    for(i=0; i < movieCount; ++i) { if(movieLibrary[i].id == movieIdToReturn) { movieIdx = i; break; } }
+    if(movieIdx != -1) movieLibrary[movieIdx].isAvailable = 1;
+    else printf("Error: Movie ID %d not found.\n", movieIdToReturn);
+
+    for (k = indexToReturn; k < users[userIndex].rentedCount - 1; k++) {
+        users[userIndex].rentedMovies[k] = users[userIndex].rentedMovies[k + 1];
+        users[userIndex].rentalDays[k] = users[userIndex].rentalDays[k + 1];
+        users[userIndex].rentalMonths[k] = users[userIndex].rentalMonths[k + 1];
+    }
+    users[userIndex].rentedCount--;
+
+    if (users[userIndex].historyCount < MAX_HISTORY) {
+        t = &users[userIndex].history[users[userIndex].historyCount++];
+        t->movieId = movieIdToReturn; t->rentalDay = rentalDayHist; t->rentalMonth = rentalMonthHist;
+        t->returnDay = day; t->returnMonth = month; t->type = TRAN_RETURN;
+    } else { printf("Transaction history full.\n"); }
+
+    logTransactionToFile(users[userIndex].username, movieIdToReturn, TRAN_RETURN, rentalDayHist, rentalMonthHist, day, month);
+    strcpy(returnedMovieTitle, "Unknown Movie");
+    if(movieIdx != -1) strcpy(returnedMovieTitle, movieLibrary[movieIdx].title);
+    printf("Movie '%s' returned.\n", returnedMovieTitle); getch();
+}
+
+void viewTransactionHistoryLoggedIn(int userIndex) {
+    int j, k;
+    struct Transaction t;
+    char movieTitle[50];
+
+    printf("\nIn-Memory Transaction History for %s:\n", users[userIndex].username);
+    printf("---------------------------------------------------------------------\n");
+    if (users[userIndex].historyCount == 0) {
+        printf("No transaction history in current session.\n");
+    } else {
+        for (j = 0; j < users[userIndex].historyCount; j++) {
+            t = users[userIndex].history[j];
+            strcpy(movieTitle, "Unknown Movie");
+            for (k = 0; k < movieCount; k++) { if (movieLibrary[k].id == t.movieId) { strcpy(movieTitle, movieLibrary[k].title); break; } }
+            if (t.type == TRAN_RENT) {
+                printf("  Rented:   %-30s (ID:%3d) on %02d-%02d\n", movieTitle, t.movieId, t.rentalMonth, t.rentalDay);
+            } else {
+                printf("  Returned: %-30s (ID:%3d) on %02d-%02d (Rented: %02d-%02d)\n", movieTitle, t.movieId, t.returnMonth, t.returnDay, t.rentalMonth, t.rentalDay);
+            }
+        }
+    }
+    printf("---------------------------------------------------------------------\n");
+    printf("Note: For full persistent log, check 'activity.log'.\n");
+    getch();
+}
+
+void userRequestMovie(const char* loggedInUsername) {
+    clrscr();
+    if (movieRequestCount >= MAX_MOVIE_REQUESTS) {
+        printf("Movie request limit reached.\n"); getch(); return;
+    }
+
+    printf("----- Request a New Movie -----\n");
+    printf("Enter title of the movie: ");
+    fgets(movieRequests[movieRequestCount].title, sizeof(movieRequests[movieRequestCount].title), stdin);
+    removeNewline(movieRequests[movieRequestCount].title);
+    if (strlen(movieRequests[movieRequestCount].title) == 0) { printf("Title cannot be empty.\n"); getch(); return; }
+
+    printf("Enter genre for '%s': ", movieRequests[movieRequestCount].title);
+    fgets(movieRequests[movieRequestCount].genre, sizeof(movieRequests[movieRequestCount].genre), stdin);
+    removeNewline(movieRequests[movieRequestCount].genre);
+
+    strcpy(movieRequests[movieRequestCount].requestedByUsername, loggedInUsername);
+    movieRequests[movieRequestCount].status = REQ_PENDING;
+    movieRequestCount++;
+
+    printf("Movie '%s' requested successfully! It will be reviewed.\n", movieRequests[movieRequestCount-1].title); getch();
+}
+
+/* --- Admin Functions --- */
+void adminAddMovieDirectly() {
+    int i, nextId, max_id;
+    float temp_price_storage;
+    int scan_status;
+
+    clrscr();
+    if (movieCount >= MAX_MOVIES) { printf("Movie library full.\n"); getch(); return; }
+
+    nextId = 1;
+    if (movieCount > 0) {
+        max_id = 0;
+        for(i=0; i < movieCount; i++) { if (movieLibrary[i].id > max_id) max_id = movieLibrary[i].id; }
+        nextId = max_id + 1;
+    } else {
+        nextId = 1; /* First movie */
+    }
+    movieLibrary[movieCount].id = nextId;
+
+    printf("Admin Add Movie Directly\n");
+    printf("Enter movie title: "); fgets(movieLibrary[movieCount].title, sizeof(movieLibrary[movieCount].title), stdin); removeNewline(movieLibrary[movieCount].title);
+    printf("Enter genre: "); fgets(movieLibrary[movieCount].genre, sizeof(movieLibrary[movieCount].genre), stdin); removeNewline(movieLibrary[movieCount].genre);
+    printf("Enter price: "); scan_status = scanf("%f", &temp_price_storage); clearInputBuffer();
+    if (scan_status == 1) { movieLibrary[movieCount].price = temp_price_storage; }
+    else { printf("Invalid price. Set to 0.0.\n"); movieLibrary[movieCount].price = 0.0f; }
+    movieLibrary[movieCount].isAvailable = 1; movieCount++;
+    printf("Movie '%s' added as ID %d.\n", movieLibrary[movieCount - 1].title, movieLibrary[movieCount - 1].id); getch();
+}
+
+void adminViewPendingRequests() {
+    int i, pendingCount = 0;
+    clrscr();
+    printf("----- Pending Movie Requests -----\n");
+    if (movieRequestCount == 0) { printf("No movie requests found at all.\n"); }
+    else {
+        printf("%-3s %-30s %-15s %-20s\n", "No.", "Title", "Genre", "Requested By");
+        printf("----------------------------------------------------------------------\n");
+        for (i = 0; i < movieRequestCount; i++) {
+            if (movieRequests[i].status == REQ_PENDING) {
+                printf("%-3d %-30s %-15s %-20s\n",
+                       pendingCount + 1,
+                       movieRequests[i].title,
+                       movieRequests[i].genre,
+                       movieRequests[i].requestedByUsername);
+                pendingCount++;
+            }
+        }
+        if (pendingCount == 0) {
+            printf("No PENDING movie requests at the moment.\n");
+        }
+    }
+    printf("----------------------------------------------------------------------\n");
+    getch();
+}
+
+void adminProcessMovieRequest(int approveAction) {
+    int i, choice, actualRequestIndex = -1;
+    int pendingCount = 0;
+    /* Map displayed choice to original movieRequests index */
+    int pendingIndices[MAX_MOVIE_REQUESTS]; /* Array to store original indices */
+    int currentMovieId;
+
+    clrscr();
+    printf("----- %s Movie Request -----\n", approveAction ? "Approve" : "Disapprove");
+
+    if (movieRequestCount == 0) { printf("No movie requests to process.\n"); getch(); return; }
+
+    printf("Pending Requests:\n");
+    printf("%-3s %-30s %-15s %-20s\n", "No.", "Title", "Genre", "Requested By");
+    printf("----------------------------------------------------------------------\n");
+    for (i = 0; i < movieRequestCount; i++) {
+        if (movieRequests[i].status == REQ_PENDING) {
+            pendingIndices[pendingCount] = i; /* Store original index */
+            printf("%-3d %-30s %-15s %-20s\n",
+                   pendingCount + 1,
+                   movieRequests[i].title,
+                   movieRequests[i].genre,
+                   movieRequests[i].requestedByUsername);
+            pendingCount++;
+        }
+    }
+
+    if (pendingCount == 0) {
+        printf("No PENDING requests to %s.\n", approveAction ? "approve" : "disapprove");
+        getch(); return;
+    }
+    printf("----------------------------------------------------------------------\n");
+    printf("Enter number of the request to %s (0 to cancel): ", approveAction ? "approve" : "disapprove");
+    if (scanf("%d", &choice) != 1) { clearInputBuffer(); printf("Invalid input.\n"); getch(); return; }
+    clearInputBuffer();
+
+    if (choice == 0) return;
+    if (choice < 1 || choice > pendingCount) { printf("Invalid request number.\n"); getch(); return; }
+
+    actualRequestIndex = pendingIndices[choice - 1]; /* Get original index */
+
+    if (approveAction == 1) { /* Approve */
+        if (movieCount >= MAX_MOVIES) { printf("Movie library full. Cannot approve.\n"); getch(); return; }
+
+        currentMovieId = 1;
+        if (movieCount > 0) {
+            int max_id = 0;
+            for(i=0; i < movieCount; i++) { if (movieLibrary[i].id > max_id) max_id = movieLibrary[i].id; }
+            currentMovieId = max_id + 1;
+        }
+
+        movieLibrary[movieCount].id = currentMovieId;
+        strcpy(movieLibrary[movieCount].title, movieRequests[actualRequestIndex].title);
+        strcpy(movieLibrary[movieCount].genre, movieRequests[actualRequestIndex].genre);
+
+        printf("Enter price for '%s': ", movieLibrary[movieCount].title);
+        if (scanf("%f", &movieLibrary[movieCount].price) != 1) {
+            printf("Invalid price. Setting to 0.0\n"); movieLibrary[movieCount].price = 0.0f;
+        }
+        clearInputBuffer();
+
+        movieLibrary[movieCount].isAvailable = 1;
+        movieCount++;
+        movieRequests[actualRequestIndex].status = REQ_APPROVED;
+        printf("Request for '%s' APPROVED. Added to library as ID %d.\n",
+               movieRequests[actualRequestIndex].title, movieLibrary[movieCount-1].id);
+    } else { /* Disapprove */
+        movieRequests[actualRequestIndex].status = REQ_DISAPPROVED;
+        printf("Request for '%s' DISAPPROVED.\n", movieRequests[actualRequestIndex].title);
+    }
+    getch();
+}
+
+void adminViewAllUsers() {
+    int i;
+    clrscr();
+    printf("----- Registered Users -----\n");
+    if (userCount == 0) {
+        printf("No users registered.\n");
+    } else {
+        printf("%-30s\n", "Username");
+        printf("------------------------------\n");
+        for (i = 0; i < userCount; i++) {
+            printf("%-30s\n", users[i].username);
+        }
+        printf("------------------------------\n");
+    }
+    getch();
+}
+
+void adminViewMovieLibrary() {
+    int j;
+    clrscr();
+    printf("----- Current Movie Library -----\n");
+    if (movieCount == 0) {
+        printf("Movie library is empty.\n");
+    } else {
+        printf("\n%-4s %-30s %-15s %-8s %-10s\n", "ID", "Title", "Genre", "Price", "Status");
+        printf("--------------------------------------------------------------------------\n");
+        for (j = 0; j < movieCount; j++) {
+            printf("%-4d %-30s %-15s PHP %-7.2f %-10s\n",
+                   movieLibrary[j].id, movieLibrary[j].title, movieLibrary[j].genre,
+                   movieLibrary[j].price, movieLibrary[j].isAvailable ? "Available" : "Rented");
+        }
+        printf("--------------------------------------------------------------------------\n");
+    }
+    getch();
+}
+
+
+/* --- File I/O --- */
+void saveDataToFile() {
+    FILE *userFile, *movieFile, *requestFile;
+    int i, j;
+    struct Transaction t;
+
+    /* User Data */
+    userFile = fopen(USER_DATA_FILE, "w");
+    if (userFile == NULL) { printf("Error saving user data!\n"); getch(); /* Continue to save others */ }
+    else {
+        fprintf(userFile, "Total Users: %d\n\n", userCount);
+        for (i = 0; i < userCount; i++) {
+            fprintf(userFile, "User: %s\n", users[i].username);
+            fprintf(userFile, "Password: %s\n", users[i].password);
+            fprintf(userFile, "  Rented Count: %d\n", users[i].rentedCount);
+            for (j = 0; j < users[i].rentedCount; j++) {
+                fprintf(userFile, "    Rented Item: %d %d %d\n", users[i].rentedMovies[j], users[i].rentalMonths[j], users[i].rentalDays[j]);
+            }
+            fprintf(userFile, "  Transaction History (In-Memory Snapshot):\n");
+            fprintf(userFile, "    History Count: %d\n", users[i].historyCount);
+            for (j = 0; j < users[i].historyCount; j++) {
+                t = users[i].history[j];
+                fprintf(userFile, "      History Item: %d %d %d %d %d %d\n", t.type, t.movieId, t.rentalMonth, t.rentalDay, t.returnMonth, t.returnDay);
+            }
+            fprintf(userFile, "\n");
+        }
+        fclose(userFile);
+    }
+
+    /* Movie Data */
+    movieFile = fopen(MOVIE_DATA_FILE, "w");
+    if (movieFile == NULL) { printf("Error saving movie data!\n"); getch(); }
+    else {
+        fprintf(movieFile, "Total Movies: %d\n\n", movieCount);
+        for (i = 0; i < movieCount; i++) {
+            fprintf(movieFile, "Movie ID: %d\nTitle: %s\nGenre: %s\nPrice: %.2f\nStatus: %s\n\n",
+                    movieLibrary[i].id, movieLibrary[i].title, movieLibrary[i].genre,
+                    movieLibrary[i].price, movieLibrary[i].isAvailable ? "Available" : "Rented");
+        }
+        fclose(movieFile);
+    }
+
+    /* Movie Request Data */
+    requestFile = fopen(MOVIE_REQUEST_FILE, "w");
+    if (requestFile == NULL) { printf("Error saving movie requests!\n"); getch(); }
+    else {
+        fprintf(requestFile, "Total Requests: %d\n\n", movieRequestCount);
+        for (i = 0; i < movieRequestCount; i++) {
+            fprintf(requestFile, "Title: %s\nGenre: %s\nRequestedBy: %s\nStatus: %d\n\n",
+                    movieRequests[i].title, movieRequests[i].genre,
+                    movieRequests[i].requestedByUsername, movieRequests[i].status);
+        }
+        fclose(requestFile);
+    }
+    printf("All data saving process attempted.\n");
+}
+
+int readPrefixedInt(FILE *fp, const char *prefix, int *value) {
+    char buffer[256];
+    if (fgets(buffer, sizeof(buffer), fp)) {
+        if (strncmp(buffer, prefix, strlen(prefix)) == 0) {
+            if (sscanf(buffer + strlen(prefix), "%d", value) == 1) return 0;
+            return -3;
+        }
+        return -2;
+    }
+    return -1;
+}
+
+int readPrefixedString(FILE *fp, const char *prefix, char *value, int valueSize) {
+    char buffer[256];
+    char *dataStart;
+    if (fgets(buffer, sizeof(buffer), fp)) {
+        if (strncmp(buffer, prefix, strlen(prefix)) == 0) {
+            dataStart = buffer + strlen(prefix);
+            while(*dataStart == ' ' || *dataStart == '\t') dataStart++;
+            strncpy(value, dataStart, valueSize - 1);
+            value[valueSize - 1] = '\0';
+            removeNewline(value);
+            return 0;
+        }
+        return -2;
+    }
+    return -1;
+}
+
+void loadDataFromFile() {
+    FILE *userFile, *movieFile, *requestFile;
+    int i, j;
+    char buffer[256];
+    int tempUserCount, tempMovieCount, tempRequestCount;
+    int actualLoadedMovies;
+    int scanResult; /* To check sscanf return */
+
+    /* User Data */
+    userFile = fopen(USER_DATA_FILE, "r");
+    if (userFile != NULL) {
+        if (readPrefixedInt(userFile, "Total Users:", &tempUserCount) != 0 || tempUserCount < 0 || tempUserCount > MAX_USERS) {
+            userCount = 0;
+        } else {
+            userCount = tempUserCount;
+            if (userCount > 0) fgets(buffer, sizeof(buffer), userFile); /* Blank line after Total Users only if users exist */
+            for (i = 0; i < userCount; i++) {
+                if (readPrefixedString(userFile, "User:", users[i].username, sizeof(users[i].username)) != 0) { userCount = i; break; }
+                if (readPrefixedString(userFile, "Password:", users[i].password, sizeof(users[i].password)) != 0) { userCount = i; break; }
+                if (readPrefixedInt(userFile, "  Rented Count:", &users[i].rentedCount) != 0) { userCount = i; break; }
+                for (j = 0; j < users[i].rentedCount; j++) {
+                    if (fgets(buffer, sizeof(buffer), userFile) == NULL) {users[i].rentedCount=j; break;}
+                    scanResult = sscanf(buffer, "    Rented Item: %d %d %d", &users[i].rentedMovies[j], &users[i].rentalMonths[j], &users[i].rentalDays[j]);
+                    if(scanResult != 3) { users[i].rentedCount = j; break; }
+                }
+                if (j < users[i].rentedCount && users[i].rentedCount > 0) { userCount = i; break; } /* Inner loop broke */
+
+                if (fgets(buffer, sizeof(buffer), userFile) == NULL || strncmp(buffer, "  Transaction History", 20) != 0) { userCount=i; break;}
+                if (readPrefixedInt(userFile, "    History Count:", &users[i].historyCount) != 0) { userCount=i; break;}
+                for (j = 0; j < users[i].historyCount; j++) {
+                    if (fgets(buffer, sizeof(buffer), userFile) == NULL) {users[i].historyCount = j; break;}
+                    scanResult = sscanf(buffer, "      History Item: %d %d %d %d %d %d", &users[i].history[j].type, &users[i].history[j].movieId, &users[i].history[j].rentalMonth, &users[i].history[j].rentalDay, &users[i].history[j].returnMonth, &users[i].history[j].returnDay);
+                    if (scanResult != 6) { users[i].historyCount = j; break; }
+                }
+                if (j < users[i].historyCount && users[i].historyCount > 0) { userCount = i; break; } /* Inner loop broke */
+                fgets(buffer, sizeof(buffer), userFile); /* Blank line after user entry */
+            }
+        }
+        fclose(userFile);
+        printf("User data loaded (%d users).\n", userCount);
+    } else { printf("No user data file. Starting with 0 users.\n"); userCount = 0; }
+
+    /* Movie Data */
+    movieFile = fopen(MOVIE_DATA_FILE, "r");
+    if (movieFile != NULL) {
+        if (readPrefixedInt(movieFile, "Total Movies:", &tempMovieCount) != 0 || tempMovieCount < 0 || tempMovieCount > MAX_MOVIES) { /* Use initial if error */ }
+        else {
+            if (tempMovieCount > 0) fgets(buffer, sizeof(buffer), movieFile); /* Blank line after Total Movies */
+            actualLoadedMovies = 0;
+            for (i = 0; i < tempMovieCount; i++) {
+                if (readPrefixedInt(movieFile, "Movie ID:", &movieLibrary[actualLoadedMovies].id) != 0) break;
+                if (readPrefixedString(movieFile, "Title:", movieLibrary[actualLoadedMovies].title, sizeof(movieLibrary[actualLoadedMovies].title)) != 0) break;
+                if (readPrefixedString(movieFile, "Genre:", movieLibrary[actualLoadedMovies].genre, sizeof(movieLibrary[actualLoadedMovies].genre)) != 0) break;
+                if (fgets(buffer, sizeof(buffer), movieFile) == NULL || strncmp(buffer, "Price:", 6) != 0) break; sscanf(buffer + 6, "%f", &movieLibrary[actualLoadedMovies].price);
+                if (fgets(buffer, sizeof(buffer), movieFile) == NULL || strncmp(buffer, "Status:", 7) != 0) break; movieLibrary[actualLoadedMovies].isAvailable = (strstr(buffer, "Available") != NULL);
+                fgets(buffer, sizeof(buffer), movieFile); /* Blank line after movie entry */
+                actualLoadedMovies++;
+            }
+            movieCount = actualLoadedMovies;
+        }
+        fclose(movieFile);
+        printf("Movie data loaded (%d movies).\n", movieCount);
+    } else { printf("No movie data file. Using initial %d movies.\n", movieCount); }
+
+    /* Movie Request Data */
+    requestFile = fopen(MOVIE_REQUEST_FILE, "r");
+    if (requestFile != NULL) {
+        if (readPrefixedInt(requestFile, "Total Requests:", &tempRequestCount) != 0 || tempRequestCount < 0 || tempRequestCount > MAX_MOVIE_REQUESTS) { movieRequestCount = 0; }
+        else {
+            movieRequestCount = tempRequestCount;
+            if (movieRequestCount > 0) fgets(buffer, sizeof(buffer), requestFile); /* Blank line */
+            for (i = 0; i < movieRequestCount; i++) {
+                if (readPrefixedString(requestFile, "Title:", movieRequests[i].title, sizeof(movieRequests[i].title)) != 0) { movieRequestCount = i; break; }
+                if (readPrefixedString(requestFile, "Genre:", movieRequests[i].genre, sizeof(movieRequests[i].genre)) != 0) { movieRequestCount = i; break; }
+                if (readPrefixedString(requestFile, "RequestedBy:", movieRequests[i].requestedByUsername, sizeof(movieRequests[i].requestedByUsername)) != 0) { movieRequestCount = i; break; }
+                if (readPrefixedInt(requestFile, "Status:", &movieRequests[i].status) != 0) { movieRequestCount = i; break; }
+                fgets(buffer, sizeof(buffer), requestFile); /* Blank line after request entry */
+            }
+        }
+        fclose(requestFile);
+        printf("Movie requests loaded (%d requests).\n", movieRequestCount);
+    } else { printf("No movie request file. Starting with 0 requests.\n"); movieRequestCount = 0; }
+
+    printf("Data loading finished. Press any key...\n"); getch();
+}
+
+/* --- Main Menus --- */
+void userMenu() {
+    int choice;
+    int userIndex = -1; /* For storing logged-in user's index */
+
+    clrscr();
+    printf("----- User Login -----\n");
+    if (!authenticateUser("Enter username: ", "Enter password: ", &userIndex)) {
+         printf("Login failed. Returning to main menu.\n"); getch(); return;
+    }
+    printf("Login successful! Welcome %s.\n", users[userIndex].username); getch();
+
+    do {
+        clrscr();
+        printf("----- User Menu (%s) -----\n", users[userIndex].username);
+        printf("1. Rent Movies\n");
+        printf("2. Return Movies\n");
+        printf("3. Request New Movie\n");
+        printf("4. View My Transaction History\n");
+        printf("5. Logout\n");
+        printf("-----------------------------------------\nChoice: ");
+        if (scanf("%d", &choice) != 1) { choice = 0; } clearInputBuffer();
+
+        switch (choice) {
+        case 1: rentMoviesLoggedIn(userIndex); break;
+        case 2: returnMoviesLoggedIn(userIndex); break;
+        case 3: userRequestMovie(users[userIndex].username); break;
+        case 4: viewTransactionHistoryLoggedIn(userIndex); break;
+        case 5: printf("Logging out...\n"); getch(); break;
+        default: printf("Invalid choice.\n"); getch();
+        }
+    } while (choice != 5);
+}
+
+void adminMenu() {
+    char adminUserInput[30];
+    char adminPassInput[30];
+    int choice;
+
+    clrscr();
+    printf("----- Administrator Login -----\n");
+    printf("Enter Admin Username: "); fgets(adminUserInput, sizeof(adminUserInput), stdin); removeNewline(adminUserInput);
+    printf("Enter Admin Password: "); fgets(adminPassInput, sizeof(adminPassInput), stdin); removeNewline(adminPassInput);
+
+    if (strcmp(adminUserInput, ADMIN_USERNAME) == 0 && strcmp(adminPassInput, ADMIN_PASSWORD) == 0) {
+        printf("Admin login successful!\n"); getch();
+    } else {
+        printf("Invalid admin credentials. Access denied.\n"); getch(); return;
+    }
+
+    do {
+        clrscr();
+        printf("----- Administrator Menu -----\n");
+        printf("1. Add Movie Directly to Library\n");
+        printf("2. View Pending Movie Requests\n");
+        printf("3. Approve Movie Request\n");
+        printf("4. Disapprove Movie Request\n");
+        printf("5. View All Users\n");
+        printf("6. View Movie Library\n");
+        printf("7. Logout\n");
+        printf("---------------------------------\nChoice: ");
+        if (scanf("%d", &choice) != 1) { choice = 0; } clearInputBuffer();
+
+        switch (choice) {
+            case 1: adminAddMovieDirectly(); break;
+            case 2: adminViewPendingRequests(); break;
+            case 3: adminProcessMovieRequest(1); break; /* 1 for approve */
+            case 4: adminProcessMovieRequest(0); break; /* 0 for disapprove */
+            case 5: adminViewAllUsers(); break;
+            case 6: adminViewMovieLibrary(); break;
+            case 7: printf("Admin logging out...\n"); getch(); break;
+            default: printf("Invalid choice.\n"); getch();
+        }
+    } while (choice != 7);
+}
+
+
+/* --- Main Program --- */
+int main() {
+    int roleChoice;
+    loadDataFromFile();
+
+    do {
+        clrscr();
+        printf("----- Welcome to StreamTrack -----\n");
+        printf("1. Login as User\n");
+        printf("2. Login as Administrator\n");
+        printf("3. Register New User\n");
+        printf("4. Exit\n");
+        printf("----------------------------------\nChoice: ");
+        if (scanf("%d", &roleChoice) != 1) { roleChoice = 0; } clearInputBuffer();
+
+        switch (roleChoice) {
+            case 1: userMenu(); break;
+            case 2: adminMenu(); break;
+            case 3: registerUser(); break;
+            case 4: printf("Exiting StreamTrack...\n"); break;
+            default: printf("Invalid choice.\n"); getch();
+        }
+    } while (roleChoice != 4);
+
+    saveDataToFile();
+    printf("Data saved. Program will now exit.\n"); getch();
+    return 0;
+}
